@@ -1,0 +1,9 @@
+/target
+/native/.build
+
+.DS_Store
+*.jsonl
+*.wav
+*.aiff
+.env
+/target-package.*
