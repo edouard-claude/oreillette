@@ -96,9 +96,7 @@ pub fn call(req: &V, demo: bool) -> Result<V> {
         if args["consent_confirmed"] != true {
             return Err("consent_required".into());
         }
-        if args["language"].as_str().is_some_and(|s| s != "fr") {
-            return Err("French only".into());
-        }
+        request["language"] = json!(crate::language::configured()?);
         if !demo {
             request["path"] = json!(macos::model()?.to_string_lossy());
         }
@@ -154,6 +152,7 @@ pub fn call(req: &V, demo: bool) -> Result<V> {
 #[derive(Default)]
 struct Session {
     id: String,
+    language: &'static str,
     start: Option<Instant>,
     rows: Vec<Segment>,
     last: Option<Instant>,
@@ -177,7 +176,7 @@ fn respond(state: &Shared, req: &V, dir: &Path) -> Result<V> {
                 return Err(e.clone());
             }
             let elapsed = s.start.map_or(0., |t| t.elapsed().as_secs_f64());
-            let mut out = json!({"session_id":s.id,"state":if s.done{"stopped"}else if s.ready{"recording"}else{"starting"},"elapsed_s":elapsed,"cursor":s.cursor,"levels":{"me":s.levels[0],"them":s.levels[1]},"warning":s.warning,"last_error":s.error});
+            let mut out = json!({"session_id":s.id,"language":s.language,"state":if s.done{"stopped"}else if s.ready{"recording"}else{"starting"},"elapsed_s":elapsed,"cursor":s.cursor,"levels":{"me":s.levels[0],"them":s.levels[1]},"warning":s.warning,"last_error":s.error});
             match req["name"].as_str() {
                 Some("status") => return Ok(out),
                 Some("start") if args["consent_confirmed"] != true => {
@@ -247,7 +246,12 @@ fn record(state: &Shared, dir: &Path, req: &V, demo: bool) -> Result<()> {
         std::process::id()
     );
     let file = transcript(dir, &id)?;
-    let model = std::ffi::CString::new(req["path"].as_str().unwrap_or_default()).map_err(err)?;
+    let language = crate::language::parse(req["language"].as_str().unwrap_or("auto"))?;
+    state.lock().map_err(err)?.language = language;
+    let model = macos::Parakeet {
+        path: std::ffi::CString::new(req["path"].as_str().unwrap_or_default()).map_err(err)?,
+        language: std::ffi::CString::new(language).map_err(err)?,
+    };
     if !demo {
         model.decode(&[0.; 16000])?;
     }

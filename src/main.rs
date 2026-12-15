@@ -1,3 +1,5 @@
+mod language;
+use live::Transcriber;
 mod domain;
 mod live;
 mod macos;
@@ -55,20 +57,19 @@ fn main() -> Result<(), String> {
         Some("serve-demo") => return macos::with_menu(|| service::serve(true)),
         _ => {}
     }
-    let path = macos::model()?;
+    let model = macos::Parakeet {
+        language: std::ffi::CString::new(language::configured()?).map_err(|e| e.to_string())?,
+        path: macos::model()?,
+    };
     match mode.as_deref() {
         Some("file") => {
             let data =
                 std::fs::read(args.next().ok_or("missing WAV")?).map_err(|e| e.to_string())?;
             let audio = wav(&data)?;
             let start = Instant::now();
-            eprintln!(
-                "{} ({:?})",
-                macos::transcribe(&path, &audio)?,
-                start.elapsed()
-            );
+            eprintln!("{} ({:?})", model.decode(&audio)?, start.elapsed());
         }
-        Some("video-test") => live::test_video(&path, args.next().ok_or("missing video")?)?,
+        Some("video-test") => live::test_video(&model, args.next().ok_or("missing video")?)?,
         Some("probe") => {
             let tracks = macos::capture(|| {
                 eprintln!("CAPTURE START 30s");
@@ -91,7 +92,7 @@ fn main() -> Result<(), String> {
                 let mut words = 0;
                 for part in samples.chunks(160000) {
                     if part.iter().any(|x| x.abs() > 0.002) {
-                        let text = macos::transcribe(&path, part)?;
+                        let text = model.decode(part)?;
                         words += text.split_whitespace().count();
                         if name == "them" {
                             eprintln!("{text}");

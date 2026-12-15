@@ -1,28 +1,44 @@
 use std::{
-    ffi::{CStr, c_char},
+    ffi::{CStr, CString, c_char},
     sync::Mutex,
 };
 type Sink = extern "C" fn(i32, *const f32, usize, f64, usize);
 // The native callbacks are synchronous and the returned UTF-8 strings use strdup.
 unsafe extern "C" {
-    fn recognize(path: *const c_char, samples: *const f32, count: usize) -> *mut c_char;
+    fn recognize(
+        path: *const c_char,
+        language: *const c_char,
+        samples: *const f32,
+        count: usize,
+    ) -> *mut c_char;
     fn free(p: *mut std::ffi::c_void);
     fn begin_capture(sink: Sink) -> i32;
     fn finish_capture();
 }
-pub fn transcribe(path: &CStr, samples: &[f32]) -> Result<String, String> {
-    // Both buffers live through the call. Only the worker invokes the recognizer.
-    unsafe {
-        let p = recognize(path.as_ptr(), samples.as_ptr(), samples.len());
-        if p.is_null() {
-            return Err("ASR allocation failed".into());
+pub struct Parakeet {
+    pub path: CString,
+    pub language: CString,
+}
+impl crate::live::Transcriber for Parakeet {
+    fn decode(&self, samples: &[f32]) -> Result<String, String> {
+        // All buffers live through the call. Only the worker invokes the recognizer.
+        unsafe {
+            let p = recognize(
+                self.path.as_ptr(),
+                self.language.as_ptr(),
+                samples.as_ptr(),
+                samples.len(),
+            );
+            if p.is_null() {
+                return Err("ASR allocation failed".into());
+            }
+            let text = CStr::from_ptr(p).to_string_lossy().into_owned();
+            free(p.cast());
+            if text.starts_with("ERROR:") {
+                return Err(text);
+            }
+            Ok(text)
         }
-        let text = CStr::from_ptr(p).to_string_lossy().into_owned();
-        free(p.cast());
-        if text.starts_with("ERROR:") {
-            return Err(text);
-        }
-        Ok(text)
     }
 }
 #[derive(Default)]

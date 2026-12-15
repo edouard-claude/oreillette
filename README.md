@@ -4,7 +4,7 @@
 
 **Give your AI assistant a seat in the meeting.**
 
-Live French transcription for MCP clients, running on your Mac.
+Live transcription in 25 languages for MCP clients, running on your Mac.
 
 [![Release](https://img.shields.io/github/v/release/edouard-claude/oreillette?color=18794e&label=release)](https://github.com/edouard-claude/oreillette/releases/latest)
 ![Platform](https://img.shields.io/badge/macOS_15%2B-Apple_Silicon-24292f)
@@ -27,7 +27,7 @@ Oreillette means *earpiece* in French. It transcribes your microphone and system
 
 ## Quick start
 
-You need an Apple Silicon Mac running macOS 15 or later and a client that can launch local MCP servers over stdio. This version targets **French conversations**. The menu and bundled coaching prompt are in French.
+You need an Apple Silicon Mac running macOS 15 or later and a client that can launch local MCP servers over stdio. Parakeet automatically detects speech in [25 languages](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3). The menu and bundled coaching prompt are in French.
 
 ### 1. Install the menu bar app
 
@@ -35,9 +35,9 @@ You need an Apple Silicon Mac running macOS 15 or later and a client that can la
 
 ```sh
 shasum -a 256 -c SHA256SUMS
-ditto -x -k Oreillette-0.1.0-macos-arm64.zip .
+ditto -x -k Oreillette-0.2.0-macos-arm64.zip .
 mkdir -p "$HOME/Applications"
-ditto Oreillette-0.1.0-macos-arm64/Oreillette.app "$HOME/Applications/Oreillette.app"
+ditto Oreillette-0.2.0-macos-arm64/Oreillette.app "$HOME/Applications/Oreillette.app"
 ```
 
 The preview build is ad hoc signed and has no Apple notarization. macOS may block it. For a stable signing identity across builds, [compile locally](#build-from-source).
@@ -71,7 +71,8 @@ Merge this entry into your client configuration. Replace YOUR_NAME with your mac
   "mcpServers": {
     "oreillette": {
       "command": "/Users/YOUR_NAME/Applications/Oreillette.app/Contents/MacOS/oreillette",
-      "args": ["mcp"]
+      "args": ["mcp"],
+      "env": { "OREILLETTE_LANGUAGE": "auto" }
     }
   }
 }
@@ -80,6 +81,16 @@ Merge this entry into your client configuration. Replace YOUR_NAME with your mac
 Restart the client and check that it discovers seven tools. Clients that only accept remote HTTP servers need a separate bridge.
 
 </details>
+
+### Choose a language (optional)
+
+Leave `OREILLETTE_LANGUAGE` unset or use `auto` for multilingual meetings. For a single language, set a two-letter code such as `en`, `fr` or `de` in the MCP server environment. Restart the server and start a new session. The active hint appears in `start` and `status`, and stays the same across reconnects.
+
+FluidAudio uses the hint primarily to guide script selection. It cannot force every word into one language or translate speech. Tell your assistant which language to use for coaching in your brief.
+
+Supported codes (ISO 639-1)
+
+`bg hr cs da nl en et fi fr de el hu it lv lt mt pl pt ro sk sl es sv ru uk`
 
 ### 4. Give it a brief
 

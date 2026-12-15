@@ -1,6 +1,5 @@
 use crate::{domain::*, macos};
 use std::{
-    ffi::CStr,
     io::Write,
     os::unix::fs::OpenOptionsExt,
     process::Command,
@@ -20,11 +19,6 @@ impl TranscriptStore for std::fs::File {
 pub trait Transcriber {
     fn decode(&self, samples: &[f32]) -> Result<String, String>;
 }
-impl Transcriber for CStr {
-    fn decode(&self, samples: &[f32]) -> Result<String, String> {
-        macos::transcribe(self, samples)
-    }
-}
 pub trait AudioSource {
     fn drain(&self, index: usize, buffer: &mut Vec<f32>);
 }
@@ -36,7 +30,7 @@ impl AudioSource for CoreAudio {
 }
 
 pub struct Stream<'a> {
-    pub model: &'a CStr,
+    pub model: &'a dyn Transcriber,
     pub store: std::fs::File,
     pub tracks: [Vad; 2],
     buffers: [Vec<f32>; 2],
@@ -44,7 +38,7 @@ pub struct Stream<'a> {
     pub glossary: Vec<String>,
 }
 impl<'a> Stream<'a> {
-    pub fn new(model: &'a CStr, file: &std::path::Path) -> Result<Self, String> {
+    pub fn new(model: &'a dyn Transcriber, file: &std::path::Path) -> Result<Self, String> {
         let store = std::fs::OpenOptions::new()
             .create_new(true)
             .write(true)
@@ -97,7 +91,7 @@ impl<'a> Stream<'a> {
     }
 }
 
-pub fn test_video(model: &CStr, video: String) -> Result<(), String> {
+pub fn test_video(model: &dyn Transcriber, video: String) -> Result<(), String> {
     model.decode(&[0.; 16000])?;
     let file = std::env::temp_dir().join(format!("oreillette-test-{}.jsonl", std::process::id()));
     let mut stream = Stream::new(model, &file)?;

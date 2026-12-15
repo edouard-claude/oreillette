@@ -15,8 +15,8 @@ fn tools() -> V {
         ),
         (
             "start",
-            "Start local transcription after everyone agrees. Returns the active session if already running.",
-            json!({"title":string,"consent_confirmed":{"type":"boolean"},"language":{"enum":["fr"]},"glossary":{"type":"array","items":string}}),
+            "Start local transcription after everyone agrees. The server reads OREILLETTE_LANGUAGE (default auto). Returns the active session if already running.",
+            json!({"title":string,"consent_confirmed":{"type":"boolean"},"glossary":{"type":"array","items":string}}),
             vec!["title", "consent_confirmed"],
         ),
         (

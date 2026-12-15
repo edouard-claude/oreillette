@@ -9,7 +9,12 @@ private final class Response: @unchecked Sendable {
 }
 
 @_cdecl("recognize")
-public func recognize(_ path: UnsafePointer<CChar>, _ samples: UnsafePointer<Float>, _ length: Int) -> UnsafeMutablePointer<CChar>? {
+public func recognize(_ path: UnsafePointer<CChar>, _ code: UnsafePointer<CChar>, _ samples: UnsafePointer<Float>, _ length: Int) -> UnsafeMutablePointer<CChar>? {
+    let hint = String(cString: code)
+    let language = Language(rawValue: hint)
+    if hint != "auto" && language == nil {
+        return strdup("ERROR: unsupported language hint")
+    }
     let root = URL(fileURLWithPath: String(cString: path))
     let input = Array(UnsafeBufferPointer(start: samples, count: length))
     let response = Response()
@@ -26,7 +31,7 @@ public func recognize(_ path: UnsafePointer<CChar>, _ samples: UnsafePointer<Flo
                 manager = asr
             }
             var state = try TdtDecoderState()
-            response.value = try await asr.transcribe(input, decoderState: &state).text
+            response.value = try await asr.transcribe(input, decoderState: &state, language: language).text
         } catch {
             response.value = "ERROR: \(error)"
         }

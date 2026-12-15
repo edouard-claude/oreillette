@@ -7,9 +7,11 @@ function call(name,args={}){
  console.log(name,obj);return obj
 }
 assert.equal(call('start',{title:'Test',consent_confirmed:false}).error,'consent_required')
-let {session_id}=call('start',{title:'Test',consent_confirmed:true})
+let {session_id,language}=call('start',{title:'Test',consent_confirmed:true})
 assert(session_id)
 try{
+ assert.equal(language,(process.env.OREILLETTE_LANGUAGE ?? "auto").trim().toLowerCase())
+ assert.equal(call("status").language,language)
  let first=call('wait_next',{session_id,cursor:0,timeout_s:5})
  assert.equal(first.cursor,1)
  assert.equal(call('status').cursor,1)
