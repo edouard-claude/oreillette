@@ -38,40 +38,76 @@ fn check(dir: &Path) -> Result<()> {
     }
     Ok(())
 }
-fn candidates() -> Result<Vec<PathBuf>> {
-    if let Some(p) = env::var_os("OREILLETTE_MODEL_PATH") {
-        return Ok(vec![PathBuf::from(p)]);
-    }
-    let home = env::home_dir().ok_or("HOME missing")?;
+fn discover<T: Fn(PathBuf) -> Vec<PathBuf>>(
+    home: &Path,
+    scan: T,
+) -> impl Iterator<Item = PathBuf> + use<T> {
     let support = home.join("Library/Application Support");
-    let mut paths = vec![];
-    for parent in [
-        root(false)?.join("models"),
+    [
+        support.join("oreillette/models"),
         support.join("FluidAudio/Models"),
         home.join(
             ".cache/huggingface/hub/models--FluidInference--parakeet-tdt-0.6b-v3-coreml/snapshots",
         ),
-        support.join("Spokenly/Models"),
-    ] {
-        if parent.join("Encoder.mlmodelc").exists() {
-            paths.push(parent.clone())
-        }
-        if let Ok(entries) = fs::read_dir(parent) {
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if p.join("Encoder.mlmodelc").exists()
-                    || entry
-                        .file_name()
-                        .to_string_lossy()
-                        .to_lowercase()
-                        .contains("parakeet")
-                {
-                    paths.push(p)
-                }
-            }
-        }
+    ]
+    .into_iter()
+    .flat_map(scan)
+}
+fn candidates() -> Result<impl Iterator<Item = PathBuf>> {
+    let explicit = env::var_os("OREILLETTE_MODEL_PATH").map(PathBuf::from);
+    let home = env::home_dir().unwrap_or_default();
+    if explicit.is_none() && home.as_os_str().is_empty() {
+        return Err("HOME missing".into());
     }
-    Ok(paths)
+    let limit = if explicit.is_some() { 0 } else { usize::MAX };
+    Ok(explicit.into_iter().chain(
+        discover(&home, |parent| {
+            let mut paths = vec![];
+            if parent.join("Encoder.mlmodelc").exists() {
+                paths.push(parent.clone())
+            }
+            let preferred = parent.join(NAME);
+            if preferred.is_dir() {
+                paths.push(preferred.clone())
+            }
+            if let Ok(entries) = fs::read_dir(parent) {
+                paths.extend(
+                    entries
+                        .flatten()
+                        .map(|e| e.path())
+                        .filter(|p| p != &preferred && p.join("Encoder.mlmodelc").exists()),
+                );
+            }
+            paths
+        })
+        .take(limit),
+    ))
+}
+#[test]
+fn discovery_order() {
+    let home = Path::new("/test");
+    let paths: Vec<_> = discover(home, |p| vec![p.join(NAME)]).collect();
+    assert_eq!(
+        paths[1],
+        home.join("Library/Application Support/FluidAudio/Models")
+            .join(NAME)
+    );
+    assert_eq!(
+        discover(home, |p| {
+            assert!(!p.to_string_lossy().contains("Spokenly"));
+            vec![]
+        })
+        .count(),
+        0
+    );
+    assert!(
+        discover(home, |p| {
+            assert!(p.ends_with("oreillette/models"));
+            vec![p]
+        })
+        .next()
+        .is_some()
+    );
 }
 pub fn find() -> Result<CString> {
     let mut failures = vec![];

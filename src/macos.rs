@@ -198,3 +198,61 @@ pub fn restart() -> Result<(), String> {
     }
     Ok(())
 }
+
+unsafe extern "C" {
+    fn menu_hint(text: *const c_char);
+    fn menu_profile() -> bool;
+    fn menu_paused() -> bool;
+    fn menu_muted() -> bool;
+    fn menu_extend() -> bool;
+    fn menu_presenting() -> bool;
+    fn menu_pause(value: bool);
+}
+pub fn hint(text: &str) {
+    let line = CString::new(text).unwrap_or_default();
+    // SAFETY: the main queue receives an owned NSString copy.
+    unsafe { menu_hint(line.as_ptr()) }
+}
+pub fn profile() -> bool {
+    // SAFETY: thread-safe defaults read.
+    unsafe { menu_profile() }
+}
+pub struct Controls {
+    pub paused: bool,
+    pub muted: bool,
+    pub extend: bool,
+    pub presenting: bool,
+}
+pub fn controls() -> Controls {
+    // SAFETY: atomic menu flags, only the capture worker consumes extend.
+    unsafe {
+        Controls {
+            paused: menu_paused(),
+            muted: menu_muted(),
+            extend: menu_extend(),
+            presenting: menu_presenting(),
+        }
+    }
+}
+pub fn pause(value: bool) {
+    // SAFETY: atomic flag shared with the main queue.
+    unsafe { menu_pause(value) }
+}
+pub fn suspend() {
+    // SAFETY: called serially by the device owner, finish is idempotent.
+    unsafe { finish_capture() }
+}
+
+pub fn visible_age() -> Option<f64> {
+    unsafe extern "C" {
+        fn menu_visible_since() -> f64;
+    }
+    // SAFETY: reads only the panel's atomic monotonic timestamp.
+    let age = unsafe { menu_visible_since() };
+    (age >= 0.).then_some(age)
+}
+
+pub fn blocked() -> bool {
+    // SAFETY: only reads atomic flags, without consuming menu commands.
+    unsafe { menu_paused() || menu_muted() }
+}

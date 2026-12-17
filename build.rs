@@ -18,6 +18,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "native/Sources",
         "native/Capture.m",
         "native/Fallback.h",
+        "native/Coach.h",
     ] {
         println!("cargo:rerun-if-changed={source}");
     }
@@ -79,6 +80,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "CoreML",
         "Accelerate",
         "AppKit",
+        "Carbon",
     ] {
         println!("cargo:rustc-link-lib=framework={framework}");
     }

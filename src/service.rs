@@ -1,3 +1,7 @@
+use crate::coach::{
+    self, Coach,
+    guard::{Action, Guard},
+};
 use crate::macos::{Menu, StatusIndicator};
 use crate::{
     domain::*,
@@ -22,14 +26,26 @@ type Result<T> = std::result::Result<T, String>;
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
+// Independent synthetic sessions for side-by-side desktop tests.
+fn demo_slot() -> String {
+    std::env::var("OREILLETTE_DEMO_SLOT")
+        .ok()
+        .filter(|v| !v.is_empty() && v.len() <= 10 && v.bytes().all(|c| c.is_ascii_alphanumeric()))
+        .unwrap_or_default()
+}
 pub fn root(demo: bool) -> Result<PathBuf> {
     let path = std::env::home_dir()
         .ok_or("HOME missing")?
         .join("Library/Application Support")
         .join(if demo {
-            "oreillette-demo"
+            let slot = demo_slot();
+            if slot.is_empty() {
+                "oreillette-demo".to_owned()
+            } else {
+                format!("oreillette-demo-{slot}")
+            }
         } else {
-            "oreillette"
+            "oreillette".to_owned()
         });
     fs::DirBuilder::new()
         .recursive(true)
@@ -91,10 +107,17 @@ pub fn call(req: &V, demo: bool) -> Result<V> {
             args["limit"].as_u64().unwrap_or(100).clamp(1, 500) as usize,
         );
     }
-    let mut request = req.clone();
+    let mut request = json!({"name":name,"arguments":args});
     if name == "start" {
         if args["consent_confirmed"] != true {
             return Err("consent_required".into());
+        }
+        if let Ok(s) = UnixStream::connect(socket(&dir)) {
+            return exchange(s, &request);
+        }
+        request["settings"] = coach::config(args)?;
+        if demo && std::env::var("OREILLETTE_DEMO_HOUR").as_deref() == Ok("1") {
+            request["hour"] = json!(true);
         }
         request["language"] = json!(crate::language::configured()?);
         if !demo {
@@ -131,7 +154,12 @@ pub fn call(req: &V, demo: bool) -> Result<V> {
         .nth(3)
         .filter(|p| p.extension().is_some_and(|x| x == "app"))
         .ok_or("run from Oreillette.app")?;
-    let status = Command::new("/usr/bin/open")
+    let mut open = Command::new("/usr/bin/open");
+    if demo && !demo_slot().is_empty() {
+        open.arg("--env")
+            .arg(format!("OREILLETTE_DEMO_SLOT={}", demo_slot()));
+    }
+    let status = open
         .arg("-n")
         .arg(bundle)
         .arg("--args")
@@ -163,6 +191,9 @@ struct Session {
     done: bool,
     error: Option<String>,
     ready: bool,
+    paused: bool,
+    coach: V,
+    client: Option<coach::Client>,
 }
 type Shared = Arc<Mutex<Session>>;
 fn respond(state: &Shared, req: &V, dir: &Path) -> Result<V> {
@@ -176,12 +207,14 @@ fn respond(state: &Shared, req: &V, dir: &Path) -> Result<V> {
                 return Err(e.clone());
             }
             let elapsed = s.start.map_or(0., |t| t.elapsed().as_secs_f64());
-            let mut out = json!({"session_id":s.id,"language":s.language,"state":if s.done{"stopped"}else if s.ready{"recording"}else{"starting"},"elapsed_s":elapsed,"cursor":s.cursor,"levels":{"me":s.levels[0],"them":s.levels[1]},"warning":s.warning,"last_error":s.error});
+            let mut out = json!({"session_id":s.id,"language":s.language,"state":if s.done{"stopped"}else if s.paused{"paused"}else if s.ready{"recording"}else{"starting"},"elapsed_s":elapsed,"cursor":s.cursor,"levels":{"me":s.levels[0],"them":s.levels[1]},"warning":s.warning,"last_error":s.error});
+            out["coach"] = s.coach.clone();
             match req["name"].as_str() {
                 Some("status") => return Ok(out),
                 Some("start") if args["consent_confirmed"] != true => {
                     return Err("consent_required".into());
                 }
+                Some("start") if s.done => return Err("session ended".into()),
                 Some("start") if s.ready => return Ok(out),
                 Some("start") => {}
                 _ if args["session_id"] != s.id => return Err("unknown session".into()),
@@ -193,12 +226,56 @@ fn respond(state: &Shared, req: &V, dir: &Path) -> Result<V> {
                         return Ok(out);
                     }
                 }
+                Some("show_hint") => {
+                    if !s.ready
+                        || s.paused
+                        || s.stop
+                        || s.done
+                        || Menu.stopped()
+                        || macos::blocked()
+                    {
+                        return Err("display unavailable".into());
+                    }
+                    let cursor = s.rows.len();
+                    let from = args["cursor"].as_u64().ok_or("cursor required")? as usize;
+                    if s.client.is_none() {
+                        return Err("client mode required".into());
+                    }
+                    if from > 0 && from == s.cursor && from < cursor {
+                        // Let the client reconsider its hint using exactly the missing speech.
+                        let mut update = page(&s.rows, from, 200)?;
+                        s.cursor = from + (cursor - from).min(200);
+                        update["accepted"] = json!(false);
+                        update["reason"] = json!("new_speech");
+                        return Ok(update);
+                    }
+                    if s.cursor != cursor || from != cursor {
+                        return Err("stale cursor".into());
+                    }
+                    s.client
+                        .as_mut()
+                        .ok_or("client mode required")?
+                        .submit(args, cursor)?;
+                    return Ok(json!({"accepted":true}));
+                }
                 Some("wait_next") => {
                     let c = args["cursor"].as_u64().ok_or("cursor required")? as usize;
+                    if c > s.rows.len() {
+                        return Err("invalid cursor".into());
+                    }
+                    if let Some(client) = &mut s.client {
+                        client.poll = Some(Instant::now());
+                    }
                     let rest = s.rows.get(c..).ok_or("invalid cursor")?;
-                    let expired = began.elapsed() >= timeout;
+                    let expired = began.elapsed()
+                        >= if s.client.is_some() {
+                            timeout.min(Duration::from_secs(5))
+                        } else {
+                            timeout
+                        };
                     let allowed = s.last.is_none_or(|t| t.elapsed() >= Duration::from_secs(8));
                     if s.done
+                        || s.client.is_some() && (expired || !rest.is_empty())
                         || allowed && (expired || rest.iter().any(|r| r.speaker == Speaker::Them))
                     {
                         let p = page(&s.rows, c, 200)?;
@@ -267,6 +344,19 @@ fn record(state: &Shared, dir: &Path, req: &V, demo: bool) -> Result<()> {
     let mut run = || -> Result<()> {
         let start = Instant::now();
         state.lock().map_err(err)?.start = Some(start);
+        let mut coach = Coach::new(req);
+        let client_mode = req["settings"]["mode"] == "client";
+        if client_mode {
+            state.lock().map_err(err)?.client = Some(coach::Client::default());
+        }
+        if coach.enabled() || client_mode {
+            for track in &mut stream.tracks {
+                track.shorten_turns();
+            }
+        }
+        let hour = demo && req["hour"] == true;
+        let mut guard = Guard::new(&req["settings"]);
+        let mut paused = false;
         let mut seen = [false; 2];
         let mut pair = macos::device_pair();
         let mut last_frame = [0.; 2];
@@ -274,8 +364,73 @@ fn record(state: &Shared, dir: &Path, req: &V, demo: bool) -> Result<()> {
         let mut painted = -1.;
         loop {
             let elapsed = start.elapsed().as_secs_f64();
-            let stop = state.lock().map_err(err)?.stop || Menu.stopped();
-            if !demo && !stop && elapsed - checked > 0.5 {
+            let controls = macos::controls();
+            let action = guard.step(elapsed, stream.tracks[1].last_voice, &controls);
+            let stop = state.lock().map_err(err)?.stop
+                || Menu.stopped()
+                || matches!(action, Action::Stop)
+                || demo && elapsed >= if hour { 3600. } else { 120. };
+            let mut notice = String::new();
+            if stop || matches!(action, Action::Pause) {
+                if !paused {
+                    coach.clear();
+                    if !demo {
+                        macos::suspend();
+                        stream.tick(&CoreAudio, true)?;
+                    }
+                    paused = true;
+                    macos::pause(true);
+                    let mut s = state.lock().map_err(err)?;
+                    let n = s.rows.len();
+                    s.rows.extend_from_slice(&stream.segments[n..]);
+                    s.paused = true;
+                    if let Some(client) = &mut s.client {
+                        client.latest = None;
+                    }
+                    s.coach["state"] = json!("paused");
+                    s.coach["visible"] = json!(false);
+                    s.levels = [0.; 2];
+                }
+                if stop {
+                    break;
+                }
+                if elapsed - painted >= 0.3 {
+                    painted = elapsed;
+                    Menu.update(
+                        2,
+                        [
+                            &format!(
+                                "{title}   {:02}:{:02}",
+                                elapsed as u64 / 60,
+                                elapsed as u64 % 60
+                            ),
+                            "En pause",
+                            "Reprendre ou arrêter",
+                            &file.to_string_lossy(),
+                        ],
+                    );
+                }
+                thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+            if paused {
+                if !demo {
+                    macos::restart()?;
+                }
+                for track in &mut stream.tracks {
+                    track.resume_at(elapsed);
+                }
+                last_frame = [elapsed; 2];
+                paused = false;
+                state.lock().map_err(err)?.paused = false;
+            }
+            match action {
+                Action::Warn(left) => notice = format!("⚠ {left}s"),
+                Action::Present(left) => notice = format!("Présentation {left}s"),
+                _ => {}
+            }
+            let before = stream.segments.len();
+            if !demo && elapsed - checked > 0.5 {
                 checked = elapsed;
                 let current = macos::device_pair();
                 if current != pair || last_frame.iter().any(|&time| elapsed - time > 1.5) {
@@ -287,16 +442,48 @@ fn record(state: &Shared, dir: &Path, req: &V, demo: bool) -> Result<()> {
                 }
             }
             if demo {
-                let phrases = [
-                    "Le budget prévu est de quarante mille euros.",
-                    "La signature est prévue vendredi.",
-                ];
+                let phrases: &[(f64, Speaker, &str)] =
+                    if client_mode || req["settings"]["mode"] == "local" {
+                        &[
+                            (1., Speaker::Them, "Quel budget et qui le valide ?"),
+                            (
+                                4.,
+                                Speaker::Me,
+                                "Notre équipe a une approche très créative.",
+                            ),
+                            (
+                                17.,
+                                Speaker::Me,
+                                "La direction valide quarante mille euros.",
+                            ),
+                        ]
+                    } else {
+                        &[
+                            (
+                                1.,
+                                Speaker::Them,
+                                "Le budget prévu est de quarante mille euros.",
+                            ),
+                            (4., Speaker::Them, "La signature est prévue vendredi."),
+                        ]
+                    };
                 let index = stream.segments.len();
-                if index < 2 && elapsed > 1. + index as f64 * 3. {
-                    let raw = phrases[index].to_owned();
+                let scheduled = if hour {
+                    let (time, speaker, phrase) = phrases[index % phrases.len()];
+                    Some((time + 30. * (index / phrases.len()) as f64, speaker, phrase))
+                } else {
+                    phrases.get(index).copied()
+                };
+                if let Some((time, speaker, phrase)) = scheduled
+                    && elapsed >= time
+                {
+                    if hour && speaker == Speaker::Them {
+                        stream.tracks[1].last_voice = elapsed;
+                    }
+                    let raw = phrase.to_owned();
                     let seg = Segment {
                         id: index as u64 + 1,
-                        speaker: Speaker::Them,
+                        speaker,
                         t_start: elapsed - 1.,
                         t_end: elapsed,
                         text: raw.clone(),
@@ -307,7 +494,7 @@ fn record(state: &Shared, dir: &Path, req: &V, demo: bool) -> Result<()> {
                 }
                 seen = [true; 2];
             } else {
-                stream.tick(&CoreAudio, stop)?;
+                stream.tick(&CoreAudio, false)?;
                 for (i, b) in seen.iter_mut().enumerate() {
                     if stream.received(i) {
                         *b = true;
@@ -315,10 +502,37 @@ fn record(state: &Shared, dir: &Path, req: &V, demo: bool) -> Result<()> {
                     }
                 }
             }
+            coach.tick(
+                start,
+                &stream.segments[before..],
+                controls.muted,
+                elapsed - stream.tracks[0].last_voice < 0.35,
+            );
             {
                 let mut s = state.lock().map_err(err)?;
+                if let Some(client) = &mut s.client {
+                    if stream.segments.len() > before {
+                        client.latest = Some(Instant::now());
+                        if macos::visible_age().is_some() {
+                            macos::hint("");
+                        }
+                    }
+                    if controls.muted {
+                        client.latest = None;
+                    }
+                    let state = if controls.muted {
+                        "muted"
+                    } else if client.poll.is_some_and(|t| t.elapsed().as_secs() < 35) {
+                        "active"
+                    } else {
+                        "waiting"
+                    };
+                    s.coach = json!({"mode":"client","state":state,"accepted":client.count,"visible":macos::visible_age().is_some()});
+                } else {
+                    s.coach = coach.status();
+                }
                 s.ready = seen == [true, true];
-                if !s.ready && elapsed > 8. {
+                if !s.ready && elapsed > 8. && last_frame.iter().any(|t| elapsed - t > 8.) {
                     return Err(format!(
                         "audio unavailable: me={}, them={}",
                         seen[0], seen[1]
@@ -348,7 +562,7 @@ fn record(state: &Shared, dir: &Path, req: &V, demo: bool) -> Result<()> {
                     0
                 };
                 let label = format!(
-                    "{}   {:02}:{:02}",
+                    "{}   {notice} {:02}:{:02}",
                     title,
                     elapsed as u64 / 60,
                     elapsed as u64 % 60
@@ -358,16 +572,21 @@ fn record(state: &Shared, dir: &Path, req: &V, demo: bool) -> Result<()> {
                     20. * s.levels[0].max(0.00001).log10(),
                     20. * s.levels[1].max(0.00001).log10()
                 );
-                let text = s
-                    .rows
-                    .last()
-                    .map(|r| r.text.chars().take(85).collect::<String>())
-                    .unwrap_or_default();
+                let text = if matches!(action, Action::Warn(_)) {
+                    "Pause imminente · Prolonger pour continuer".into()
+                } else if client_mode {
+                    match s.coach["state"].as_str() {
+                        Some("active") => "Suivi par le client MCP",
+                        Some("muted") => "Discret",
+                        _ => "En attente du client MCP",
+                    }
+                    .into()
+                } else {
+                    coach.label()
+                };
                 Menu.update(color, [&label, &levels, &text, &file.to_string_lossy()]);
             }
-            if stop || demo && elapsed > 120. {
-                break;
-            }
+
             thread::sleep(Duration::from_millis(50));
         }
         Ok(())
@@ -422,6 +641,10 @@ pub fn serve(demo: bool) -> Result<()> {
                             Menu.update(2, ["Oreillette", "Erreur de démarrage", "", ""]);
                         }
                         s.done = true;
+                        if s.coach.is_object() {
+                            s.coach["state"] = json!("stopped");
+                            s.coach["visible"] = json!(false);
+                        }
                     }
                 });
             }

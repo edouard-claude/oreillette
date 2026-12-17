@@ -1,3 +1,4 @@
+mod coach;
 mod language;
 use live::Transcriber;
 mod domain;
@@ -43,6 +44,7 @@ fn main() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
     let mode = args.next();
     match mode.as_deref() {
+        Some("replay") => return coach::replay(args.collect()),
         Some("model") if args.next().as_deref() == Some("list") => {
             println!("{}", models::list()?);
             return Ok(());

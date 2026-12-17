@@ -92,12 +92,28 @@ int begin_capture(Sink sink) {
 #import <stdatomic.h>
 
 static atomic_bool requestedStop;
+#import "Coach.h"
 @interface OreilletteMenu : NSObject
 @property(nonatomic,strong) NSStatusItem *item;
 @property(nonatomic,copy) NSString *file;
 @end
 @implementation OreilletteMenu
-- (void)stopCapture:(id)sender { atomic_store(&requestedStop,true); }
+- (void)stopCapture:(id)sender { atomic_store(&requestedStop,true);hideHint(); }
+- (void)pauseCapture:(id)sender {menu_pause(!menu_paused());hideHint();}
+- (void)mute:(id)sender {setMuted(!menu_muted());}
+- (void)extend:(id)sender {atomic_store(&extendCall,true);}
+- (void)present:(id)sender {atomic_store(&presentation,!menu_presenting());}
+- (void)profile:(id)sender {[NSUserDefaults.standardUserDefaults setBool:!menu_profile() forKey:@"localCoach"];}
+- (void)screen:(NSMenuItem *)sender {chosen=sender.representedObject;positionHint();}
+- (void)screensChanged:(NSNotification *)note {
+    NSMenu *screens=[NSMenu new];
+    for(NSScreen *screen in NSScreen.screens){
+        NSMenuItem *entry=[screens addItemWithTitle:screen.localizedName action:@selector(screen:) keyEquivalent:@""];
+        entry.target=self;entry.representedObject=screen;
+    }
+    [self.item.menu itemWithTag:14].submenu=screens;
+    positionHint();
+}
 - (void)openTranscript:(id)sender {
     if (self.file.length) [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[[NSURL fileURLWithPath:self.file]]];
 }
@@ -113,8 +129,13 @@ void menu_update(int mode,const char *label,const char *levels,const char *phras
         dispatch_async(dispatch_get_main_queue(), ^{
             NSStatusBarButton *button=menuOwner.item.button;
             NSColor *color=mode==1?NSColor.systemRedColor:mode==2?NSColor.systemOrangeColor:NSColor.systemGrayColor;
-            button.attributedTitle=[[NSAttributedString alloc] initWithString:@"●" attributes:@{NSForegroundColorAttributeName:color}];
+            button.attributedTitle=[[NSAttributedString alloc] initWithString:[NSString stringWithFormat:@"%@ %@",menu_paused()?@"Ⅱ":@"●",[title componentsSeparatedByString:@"   "].lastObject] attributes:@{NSForegroundColorAttributeName:color}];
             button.toolTip=title;
+            NSMenu *controls=menuOwner.item.menu;
+            [controls itemWithTag:10].title=menu_paused()?@"Reprendre":@"Pause";
+            [controls itemWithTag:11].state=menu_muted();
+            [controls itemWithTag:12].state=menu_presenting();
+            [controls itemWithTag:13].state=menu_profile();
             menuOwner.file=file;
             NSMenu *menu=menuOwner.item.menu;
             [menu itemAtIndex:0].title=title;
@@ -143,7 +164,20 @@ void menu_run(void){
         [menu addItem:NSMenuItem.separatorItem];
         [menu addItemWithTitle:@"Ouvrir le transcript" action:@selector(openTranscript:) keyEquivalent:@""].target=menuOwner;
         [menu addItemWithTitle:@"Arrêter" action:@selector(stopCapture:) keyEquivalent:@""].target=menuOwner;
+        NSArray *titles=@[@"Pause",@"Discret (⌃⌥O)",@"Présentation",@"Coach local au prochain démarrage",@"Écran",@"Prolonger"];
+        NSArray *selectors=@[@"pauseCapture:",@"mute:",@"present:",@"profile:",@"screen:",@"extend:"];
+        for(int i=0;i<titles.count;i++){
+            NSMenuItem *entry=[menu addItemWithTitle:titles[i] action:NSSelectorFromString(selectors[i]) keyEquivalent:@""];
+            entry.target=menuOwner;entry.tag=10+i;
+        }
         menuOwner.item.menu=menu;
+        [menuOwner screensChanged:nil];
+        [NSNotificationCenter.defaultCenter addObserver:menuOwner selector:@selector(screensChanged:) name:NSApplicationDidChangeScreenParametersNotification object:nil];
+        EventTypeSpec event={kEventClassKeyboard,kEventHotKeyPressed};
+        EventHotKeyRef key;
+        InstallApplicationEventHandler(shortcut,1,&event,NULL,NULL);
+        if(RegisterEventHotKey(kVK_ANSI_O,controlKey|optionKey,(EventHotKeyID){'OreL',1},GetApplicationEventTarget(),0,&key)!=noErr)
+            [menu itemWithTag:11].title=@"Discret (raccourci indisponible)";
         menu_update(0,"Oreillette","Démarrage…","","");
         [NSApp run];
     }

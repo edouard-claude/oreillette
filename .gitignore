@@ -7,3 +7,4 @@
 *.aiff
 .env
 /target-package.*
+!tests/fixtures/meeting.jsonl

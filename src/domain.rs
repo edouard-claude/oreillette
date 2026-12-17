@@ -24,6 +24,7 @@ pub struct Phrase {
 #[derive(Default)]
 pub struct Vad {
     clock: usize,
+    chunk: Option<usize>,
     pending: Vec<f32>,
     speech: Vec<f32>,
     quiet: usize,
@@ -31,6 +32,17 @@ pub struct Vad {
     pub level: f32,
 }
 impl Vad {
+    pub fn shorten_turns(&mut self) {
+        self.chunk = Some(80000);
+    }
+    pub fn resume_at(&mut self, elapsed: f64) {
+        *self = Self {
+            clock: (elapsed * 16000.) as usize,
+            chunk: self.chunk,
+            ..Self::default()
+        };
+    }
+
     fn take(&mut self) -> Option<Phrase> {
         if self.speech.is_empty() {
             return None;
@@ -66,7 +78,7 @@ impl Vad {
                 self.quiet += 320
             }
             self.speech.append(&mut self.pending);
-            if (self.quiet >= 9600 || self.speech.len() >= 240000)
+            if (self.quiet >= 9600 || self.speech.len() >= self.chunk.unwrap_or(240000))
                 && let Some(p) = self.take()
             {
                 result.push(p);
@@ -112,8 +124,8 @@ pub fn correct(raw: &str, terms: &[String]) -> String {
             if word.eq_ignore_ascii_case(t) {
                 return true;
             }
-            word.is_ascii()
-                && t.is_ascii()
+            word.bytes().all(|c| c.is_ascii_alphabetic())
+                && t.bytes().all(|c| c.is_ascii_alphabetic())
                 && t.len() >= 8
                 && t.len() == word.len()
                 && t.bytes()
@@ -139,5 +151,21 @@ fn conservative_terms() {
     assert_eq!(
         correct("roas, trackinh !", &["ROAS".into(), "tracking".into()]),
         "ROAS, tracking !"
+    );
+}
+
+#[test]
+fn short_turns_and_pause() {
+    let mut vad = Vad::default();
+    vad.shorten_turns();
+    assert_eq!(vad.feed(&vec![0.2; 80000], false)[0].end, 5.);
+    vad.resume_at(100.);
+    assert_eq!(vad.feed(&vec![0.2; 80000], false)[0].start, 100.);
+    assert_eq!(
+        correct(
+            "Pas de trackinh à 12345678 pour Stripe API, no deal.",
+            &["tracking".into(), "12345679".into()]
+        ),
+        "Pas de tracking à 12345678 pour Stripe API, no deal."
     );
 }
